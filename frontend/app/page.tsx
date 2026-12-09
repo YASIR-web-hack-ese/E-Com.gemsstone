@@ -2,6 +2,7 @@
 
 import React from "react";
 import Link from "next/link";
+import Image from "next/image";
 import { ArrowRight, Sparkles, Star } from "lucide-react";
 import { CategoryShowcase } from "@/components/categories/CategoryShowcase";
 import { ProductCard } from "@/components/products/ProductCard";
@@ -64,11 +65,16 @@ export default function HomePage() {
             style={{ animationDelay: "120ms" }}
           >
             <div className="overflow-hidden rounded-3xl border border-white/85 bg-white/65 p-3.5 backdrop-blur-xl shadow-[0_16px_48px_rgba(15,23,42,0.08)]">
-              <img
-                src="/assets/banners/about-img.png"
-                alt="E Com. — Gemstones & 3D Atelier"
-                className="aspect-[4/3] w-full rounded-2xl object-cover shadow-sm"
-              />
+              <div className="relative aspect-[4/3]">
+                <Image
+                  src="/assets/banners/about-img.png"
+                  alt="E Com. — Gemstones & 3D Atelier"
+                  fill
+                  priority
+                  sizes="(max-width: 1024px) 100vw, 50vw"
+                  className="rounded-2xl object-cover shadow-sm"
+                />
+              </div>
             </div>
           </div>
         </div>

@@ -7,9 +7,14 @@ from django.db.models import Q, Sum
 from django.shortcuts import get_object_or_404
 from rest_framework import generics, status, viewsets
 from rest_framework.authtoken.models import Token
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import (
+    api_view,
+    permission_classes,
+    throttle_classes,
+)
 from rest_framework.permissions import IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from django.contrib.postgres.search import SearchQuery, SearchRank
@@ -414,9 +419,12 @@ class ReviewListCreateAPIView(generics.ListCreateAPIView):
 class ContactCreateAPIView(generics.CreateAPIView):
     queryset = Contact.objects.all()
     serializer_class = ContactSerializer
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "contact"
 
 
 @api_view(["POST"])
+@throttle_classes([ScopedRateThrottle])
 def register_user(request):
     serializer = RegisterSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
@@ -428,7 +436,11 @@ def register_user(request):
     )
 
 
+register_user.cls.throttle_scope = "auth"
+
+
 @api_view(["POST"])
+@throttle_classes([ScopedRateThrottle])
 def login_user(request):
     username = request.data.get("username", "")
     password = request.data.get("password", "")
@@ -437,6 +449,9 @@ def login_user(request):
         return Response({"detail": "Invalid credentials."}, status=status.HTTP_401_UNAUTHORIZED)
     token, _ = Token.objects.get_or_create(user=user)
     return Response({"token": token.key, "user": {"id": user.id, "username": user.username, "email": user.email}})
+
+
+login_user.cls.throttle_scope = "auth"
 
 
 @api_view(["GET"])
