@@ -1,0 +1,25 @@
+# Dependencies & build artifacts
+node_modules/
+frontend/node_modules/
+.next/
+frontend/.next/
+out/
+
+# Python caches & virtualenvs
+__pycache__/
+*.py[cod]
+.mypy_cache/
+.pytest_cache/
+.venv/
+venv/
+db.sqlite3
+
+# Local environment secrets (keep .env.example tracked)
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# OS files
+.DS_Store
+Thumbs.db

@@ -1,0 +1,25 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    color-scheme: light;
+  }
+
+  body {
+    background: linear-gradient(135deg, #F8F9FA 0%, #EEF2F6 52%, #F5F0E6 100%);
+    background-attachment: fixed;
+    color: #0F172A;
+  }
+}
+
+@layer utilities {
+  .glass-surface {
+    @apply border border-white/80 bg-white/65 backdrop-blur-xl shadow-[0_8px_32px_rgba(15,23,42,0.06)];
+  }
+
+  .glass-recessed {
+    @apply border border-slate-200/80 bg-white/55 backdrop-blur-md shadow-[inset_0_1px_2px_rgba(15,23,42,0.04)];
+  }
+}
