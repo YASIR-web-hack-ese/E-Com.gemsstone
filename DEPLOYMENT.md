@@ -63,6 +63,13 @@ in local files or commit either file.
   `render.yaml`; subsequent commits to the linked branch deploy automatically.
 - Vercel deployment: import the same GitHub repository, use `frontend` as the
   Root Directory, then enable automatic deployments for the production branch.
+- Neon PR previews: add the repository Actions variable `NEON_PROJECT_ID` and
+  Actions secret `NEON_API_KEY`. `.github/workflows/neon-preview.yml` creates
+  `preview/pr-<number>` for same-repository pull requests, applies Django
+  migrations using the pooled branch URL, and deletes the branch when the PR is
+  closed. The Neon action reuses an existing branch on synchronize/re-run.
+  Fork-originated PRs are intentionally skipped because their workflows do not
+  receive repository secrets.
 - Local full-stack development: from the repository root, run
   `docker compose up --build -d`.
 - Backend checks: from `backend/`, run `python manage.py check --deploy` after
