@@ -13,6 +13,7 @@ __pycache__/
 .venv/
 venv/
 db.sqlite3
+backend/staticfiles/
 
 # Local environment secrets (keep .env.example tracked)
 .env

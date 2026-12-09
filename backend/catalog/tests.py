@@ -1,6 +1,22 @@
+from unittest.mock import patch
+
 from django.contrib.auth.models import User
 from django.test import SimpleTestCase
 from rest_framework.test import APITestCase
+
+
+class HealthCheckTests(SimpleTestCase):
+    def test_root_health_endpoint_returns_success(self):
+        with (
+            patch("api.views.Product.objects.count", return_value=0),
+            patch("api.views.Category.objects.count", return_value=0),
+            patch("api.views.GemstoneType.objects.count", return_value=0),
+            patch("api.views.Material.objects.count", return_value=0),
+        ):
+            response = self.client.get("/health")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "ok")
 
 
 class SessionKeyCorsPreflightTests(SimpleTestCase):

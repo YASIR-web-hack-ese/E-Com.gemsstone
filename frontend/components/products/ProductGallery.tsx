@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import Image from "next/image";
 import type { ProductImage } from "@/types";
 import { resolveAssetUrl } from "@/utils/format";
 
@@ -17,10 +18,13 @@ export function ProductGallery({
   return (
     <div className="space-y-3">
       <div className="relative aspect-[4/3] overflow-hidden rounded-2xl border border-white/85 bg-white/70 p-2 backdrop-blur-xl shadow-[0_8px_32px_rgba(15,23,42,0.06)]">
-        <img
+        <Image
           src={resolveAssetUrl(current?.image_url)}
           alt={current?.alt_text || fallbackAlt}
-          className="h-full w-full rounded-xl object-cover"
+          fill
+          priority
+          sizes="(max-width: 768px) 100vw, 50vw"
+          className="rounded-xl object-cover"
         />
         {current?.credit && (
           <a
@@ -40,16 +44,18 @@ export function ProductGallery({
               key={img.id}
               type="button"
               onClick={() => setActiveIndex(idx)}
-              className={`aspect-square overflow-hidden rounded-xl border bg-white/65 p-1 backdrop-blur-md transition-all active:scale-95 ${
+              className={`relative aspect-square overflow-hidden rounded-xl border bg-white/65 p-1 backdrop-blur-md transition-all active:scale-95 ${
                 idx === activeIndex
                   ? "border-[#D97706] ring-2 ring-[#FDE68A]/80 shadow-sm"
                   : "border-white/80 opacity-75 hover:opacity-100"
               }`}
             >
-              <img
+              <Image
                 src={resolveAssetUrl(img.image_url)}
                 alt={img.alt_text || fallbackAlt}
-                className="h-full w-full rounded-lg object-cover"
+                fill
+                sizes="(max-width: 768px) 25vw, 12vw"
+                className="rounded-lg object-cover"
               />
             </button>
           ))}

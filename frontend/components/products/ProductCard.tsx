@@ -2,6 +2,7 @@
 
 import React from "react";
 import Link from "next/link";
+import Image from "next/image";
 import { Heart, ShoppingBag, Sparkles } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { useAddToCart } from "@/hooks/useCart";
@@ -41,11 +42,12 @@ export function ProductCard({ product }: { product: Product }) {
       <div>
         <div className="relative aspect-[4/3] w-full overflow-hidden rounded-xl bg-slate-100">
           <Link href={`/products/${product.slug}`} className="block h-full w-full">
-            <img
+            <Image
               src={resolveAssetUrl(product.primary_image)}
               alt={product.name}
-              loading="lazy"
-              className="h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-105"
+              fill
+              sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 25vw"
+              className="object-cover transition-transform duration-500 ease-out group-hover:scale-105"
             />
           </Link>
 
