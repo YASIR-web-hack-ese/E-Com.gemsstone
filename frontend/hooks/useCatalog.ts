@@ -25,6 +25,7 @@ export function useCategories(group?: "gemstones" | "jewellery") {
   return useQuery({
     queryKey: ["categories", group],
     queryFn: () => categoriesService.list(group),
+    staleTime: 5 * 60 * 1000,
   });
 }
 
@@ -32,6 +33,7 @@ export function useGemstones() {
   return useQuery({
     queryKey: ["gemstones"],
     queryFn: () => productsService.listGemstones(),
+    staleTime: 5 * 60 * 1000,
   });
 }
 
@@ -39,6 +41,7 @@ export function useMaterials() {
   return useQuery({
     queryKey: ["materials"],
     queryFn: () => productsService.listMaterials(),
+    staleTime: 5 * 60 * 1000,
   });
 }
 

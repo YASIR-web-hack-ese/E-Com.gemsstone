@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import Image from "next/image";
 import Link from "next/link";
 import { Heart, ShoppingBag, Sparkles } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -40,12 +41,13 @@ export function ProductCard({ product }: { product: Product }) {
     <div className="group relative flex h-full flex-col justify-between rounded-2xl border border-white/90 bg-white/70 p-3.5 shadow-[0_8px_30px_rgba(15,23,42,0.05)] backdrop-blur-xl transition-all duration-300 hover:-translate-y-1.5 hover:shadow-[0_16px_40px_rgba(180,83,9,0.12)]">
       <div>
         <div className="relative aspect-[4/3] w-full overflow-hidden rounded-xl bg-slate-100">
-          <Link href={`/products/${product.slug}`} className="block h-full w-full">
-            <img
+          <Link href={`/products/${product.slug}`} className="relative block h-full w-full">
+            <Image
               src={resolveAssetUrl(product.primary_image)}
               alt={product.name}
-              loading="lazy"
-              className="h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-105"
+              fill
+              sizes="(min-width: 1024px) 25vw, (min-width: 640px) 50vw, 100vw"
+              className="object-cover transition-transform duration-500 ease-out group-hover:scale-105"
             />
           </Link>
 

@@ -9,10 +9,18 @@ export function formatPrice(amount: string | number): string {
   }).format(value);
 }
 
+function mediaBase(): string {
+  const explicit = process.env.NEXT_PUBLIC_MEDIA_BASE;
+  if (explicit) return explicit.replace(/\/+$/, "");
+  // Derive from the API URL (".../api" -> origin) so production needs no extra variable.
+  const api = process.env.NEXT_PUBLIC_API_URL;
+  if (api) return api.replace(/\/api\/?$/, "").replace(/\/+$/, "");
+  return "http://localhost:8001";
+}
+
 export function resolveAssetUrl(path: string | null | undefined): string {
   if (!path) return "/assets/banners/about-img.png";
   if (path.startsWith("http://") || path.startsWith("https://")) return path;
   if (path.startsWith("/assets/")) return path;
-  const mediaBase = process.env.NEXT_PUBLIC_MEDIA_BASE || "http://localhost:8001";
-  return `${mediaBase}${path.startsWith("/") ? "" : "/"}${path}`;
+  return `${mediaBase()}${path.startsWith("/") ? "" : "/"}${path}`;
 }

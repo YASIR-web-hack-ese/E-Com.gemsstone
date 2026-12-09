@@ -1,0 +1,32 @@
+services:
+  - type: web
+    name: ecom-gems-api
+    runtime: python
+    region: singapore            # pick the region closest to your Neon project
+    plan: free                   # upgrade to "starter" to avoid cold starts
+    rootDir: backend
+    buildCommand: bash build.sh
+    startCommand: gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 2 --threads 4 --timeout 60 --access-logfile - --error-logfile -
+    healthCheckPath: /health
+    autoDeploy: true             # GitHub push to main -> automatic deploy
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      - key: DJANGO_DEBUG
+        value: "False"
+      - key: DJANGO_SECRET_KEY
+        generateValue: true      # Render generates a strong random secret
+      - key: DJANGO_ALLOWED_HOSTS
+        value: ecom-gems-api.onrender.com
+      - key: DATABASE_URL        # Neon POOLED string (host contains -pooler)
+        sync: false
+      - key: DIRECT_DATABASE_URL # Neon DIRECT string, used only for migrations
+        sync: false
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false              # e.g. https://your-app.vercel.app
+      - key: CSRF_TRUSTED_ORIGINS
+        sync: false              # same value as CORS_ALLOWED_ORIGINS
+      - key: CORS_ALLOWED_ORIGIN_REGEXES
+        value: ""                # optional: ^https://your-app-.*\.vercel\.app$ for previews
+      - key: LOG_LEVEL
+        value: INFO

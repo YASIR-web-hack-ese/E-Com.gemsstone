@@ -21,7 +21,7 @@ import { adminService, type AdminDashboardData } from "@/services/admin";
 import { authService } from "@/services/auth";
 import { getAuthToken } from "@/store/session";
 import type { Order, Product } from "@/types";
-import { formatPrice } from "@/utils/format";
+import { formatPrice, resolveAssetUrl } from "@/utils/format";
 
 type DashboardSection = "overview" | "products" | "orders" | "inventory";
 
@@ -97,7 +97,7 @@ function ProductRows({ products }: { products: Product[] }) {
               <td className="px-5 py-4">
                 <div className="flex items-center gap-3">
                   <img
-                    src={product.primary_image}
+                    src={resolveAssetUrl(product.primary_image)}
                     alt=""
                     className="h-12 w-12 rounded-xl border border-white/85 bg-white/75 object-cover shadow-sm"
                   />

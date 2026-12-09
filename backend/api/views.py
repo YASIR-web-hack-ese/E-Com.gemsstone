@@ -1,13 +1,17 @@
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
+import logging
 import uuid
 
 from django.contrib.auth import authenticate
 from django.db import transaction
-from django.db.models import Q, Sum
+from django.db.models import Count, Q, Sum
 from django.shortcuts import get_object_or_404
-from rest_framework import generics, status, viewsets
+from django.utils.decorators import method_decorator
+from django.views.decorators.cache import cache_control
+from rest_framework import generics, serializers, status, viewsets
 from rest_framework.authtoken.models import Token
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, permission_classes, throttle_classes
+from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -27,6 +31,7 @@ from models import (
     Review,
     WishlistItem,
 )
+from .throttles import AuthRateThrottle, SubmitRateThrottle
 from .serializers import (
     CartSerializer,
     CategorySerializer,
@@ -40,6 +45,56 @@ from .serializers import (
     ReviewSerializer,
     WishlistItemSerializer,
 )
+
+
+logger = logging.getLogger("api")
+
+MAX_LINE_QUANTITY = 25
+
+# Public catalog data changes rarely: let browsers/Vercel's edge cache it briefly.
+catalog_cache = method_decorator(
+    cache_control(public=True, max_age=60, s_maxage=300, stale_while_revalidate=600),
+    name="dispatch",
+)
+
+
+def parse_int(value, field: str, default: int = 1, minimum: int = 1, maximum: int = MAX_LINE_QUANTITY) -> int:
+    """Strictly parse an integer from request input; raise a 400 instead of a 500."""
+    if value in (None, ""):
+        return default
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        raise ValidationError({field: "A valid integer is required."})
+    return max(minimum, min(number, maximum))
+
+
+def parse_decimal(value, field: str) -> Decimal:
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        raise ValidationError({field: "A valid number is required."})
+    if not number.is_finite() or number < 0:
+        raise ValidationError({field: "A non-negative number is required."})
+    return number
+
+
+class OrderInputSerializer(serializers.Serializer):
+    """Validates checkout contact/shipping details. Prices are NEVER taken from the client."""
+
+    full_name = serializers.CharField(max_length=200)
+    email = serializers.EmailField(max_length=254)
+    phone = serializers.CharField(max_length=40)
+    shipping_address = serializers.CharField(max_length=500)
+    city = serializers.CharField(max_length=120)
+    postal_code = serializers.CharField(max_length=20)
+    country = serializers.CharField(max_length=100, required=False, default="India")
+    payment_method = serializers.ChoiceField(choices=["card", "upi", "cod"], required=False, default="card")
+
+
+def get_category_counts() -> dict[int, int]:
+    """Single GROUP BY query used by serializers to avoid per-product COUNT(*) queries."""
+    return dict(Category.objects.annotate(c=Count("products")).values_list("id", "c"))
 
 
 def resolve_session_key(request) -> str:
@@ -76,6 +131,7 @@ def health_check(request):
     )
 
 
+@catalog_cache
 class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = Category.objects.all()
     serializer_class = CategorySerializer
@@ -83,13 +139,15 @@ class CategoryViewSet(viewsets.ReadOnlyModelViewSet):
     pagination_class = None
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        # Annotate once instead of one COUNT(*) per category row (N+1).
+        qs = super().get_queryset().annotate(annotated_product_count=Count("products"))
         group = self.request.query_params.get("group")
         if group in ("gemstones", "jewellery"):
             qs = qs.filter(group=group)
         return qs
 
 
+@catalog_cache
 class GemstoneTypeViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = GemstoneType.objects.all()
     serializer_class = GemstoneTypeSerializer
@@ -97,6 +155,7 @@ class GemstoneTypeViewSet(viewsets.ReadOnlyModelViewSet):
     pagination_class = None
 
 
+@catalog_cache
 class MaterialViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = Material.objects.all()
     serializer_class = MaterialSerializer
@@ -104,6 +163,7 @@ class MaterialViewSet(viewsets.ReadOnlyModelViewSet):
     pagination_class = None
 
 
+@catalog_cache
 class ProductViewSet(viewsets.ReadOnlyModelViewSet):
     lookup_field = "slug"
     search_fields = ["name", "short_description", "origin", "cut_style", "sku"]
@@ -111,6 +171,11 @@ class ProductViewSet(viewsets.ReadOnlyModelViewSet):
 
     def get_serializer_class(self):
         return ProductDetailSerializer if self.action == "retrieve" else ProductListSerializer
+
+    def get_serializer_context(self):
+        ctx = super().get_serializer_context()
+        ctx["category_counts"] = get_category_counts()
+        return ctx
 
     def get_queryset(self):
         qs = (
@@ -129,9 +194,9 @@ class ProductViewSet(viewsets.ReadOnlyModelViewSet):
         if mat := p.get("material"):
             qs = qs.filter(material__slug=mat)
         if min_price := p.get("min_price"):
-            qs = qs.filter(price__gte=min_price)
+            qs = qs.filter(price__gte=parse_decimal(min_price, "min_price"))
         if max_price := p.get("max_price"):
-            qs = qs.filter(price__lte=max_price)
+            qs = qs.filter(price__lte=parse_decimal(max_price, "max_price"))
         if p.get("featured") in ("true", "1"):
             qs = qs.filter(is_featured=True)
         if p.get("new_arrival") in ("true", "1"):
@@ -140,7 +205,7 @@ class ProductViewSet(viewsets.ReadOnlyModelViewSet):
             qs = qs.filter(is_best_seller=True)
         if p.get("supports_3d") in ("true", "1"):
             qs = qs.filter(supports_3d=True)
-        if search := p.get("q") or p.get("search"):
+        if search := (p.get("q") or p.get("search") or "").strip()[:100]:
             qs = filter_by_search(qs, search)
         sort = p.get("sort") or p.get("ordering")
         allowed_sorts = {
@@ -159,7 +224,7 @@ class ProductViewSet(viewsets.ReadOnlyModelViewSet):
 
 class SearchAPIView(APIView):
     def get(self, request):
-        q = (request.query_params.get("q") or "").strip()
+        q = (request.query_params.get("q") or "").strip()[:100]
         if not q:
             return Response({"query": "", "products": [], "categories": []})
         products = filter_by_search(
@@ -168,11 +233,13 @@ class SearchAPIView(APIView):
         ).annotate(rank=SearchRank("search_vector", SearchQuery(q, config="english", search_type="websearch"))).order_by("-rank", "-is_featured", "id")[:24]
         categories = Category.objects.filter(
             Q(name__icontains=q) | Q(description__icontains=q)
-        )[:10]
+        ).annotate(annotated_product_count=Count("products"))[:10]
         return Response(
             {
                 "query": q,
-                "products": ProductListSerializer(products, many=True).data,
+                "products": ProductListSerializer(
+                    products, many=True, context={"category_counts": get_category_counts()}
+                ).data,
                 "categories": CategorySerializer(categories, many=True).data,
             }
         )
@@ -187,6 +254,8 @@ class AdminDashboardAPIView(APIView):
             .prefetch_related("images")
             .order_by("name")
         )
+        categories = list(Category.objects.annotate(annotated_product_count=Count("products")))
+        category_counts = {c.id: c.annotated_product_count for c in categories}
         orders = Order.objects.prefetch_related("items")
         paid_revenue = (
             Order.objects.filter(payment_status="paid").aggregate(total=Sum("total_amount"))["total"]
@@ -197,7 +266,7 @@ class AdminDashboardAPIView(APIView):
             {
                 "summary": {
                     "total_products": products.count(),
-                    "total_categories": Category.objects.count(),
+                    "total_categories": len(categories),
                     "total_orders": Order.objects.count(),
                     "paid_revenue": paid_revenue,
                     "low_stock_products": products.filter(
@@ -205,8 +274,10 @@ class AdminDashboardAPIView(APIView):
                     ).count(),
                     "out_of_stock_products": products.filter(stock_quantity=0).count(),
                 },
-                "products": ProductListSerializer(products, many=True).data,
-                "categories": CategorySerializer(Category.objects.all(), many=True).data,
+                "products": ProductListSerializer(
+                    products, many=True, context={"category_counts": category_counts}
+                ).data,
+                "categories": CategorySerializer(categories, many=True).data,
                 "recent_orders": OrderSerializer(orders[:8], many=True).data,
             }
         )
@@ -221,17 +292,33 @@ class CartAPIView(APIView):
         )
         return cart
 
+    def _serialize_cart(self, cart: Cart):
+        hydrated = (
+            Cart.objects.prefetch_related(
+                "items__product__category",
+                "items__product__gemstone_type",
+                "items__product__material",
+                "items__product__images",
+                "items__selected_gemstone",
+                "items__selected_material",
+            )
+            .get(pk=cart.pk)
+        )
+        return CartSerializer(
+            hydrated, context={"category_counts": get_category_counts()}
+        ).data
+
     def get(self, request):
         cart = self._get_cart(request)
-        return Response(CartSerializer(cart).data)
+        return Response(self._serialize_cart(cart))
 
     def post(self, request):
         cart = self._get_cart(request)
-        product = get_object_or_404(Product, id=request.data.get("product_id"))
+        product = get_object_or_404(Product, id=parse_int(request.data.get("product_id"), "product_id", default=0, minimum=0, maximum=2**31 - 1))
         gem_slug = request.data.get("gemstone_slug")
         mat_slug = request.data.get("material_slug")
-        ring_size = str(request.data.get("ring_size") or "7")
-        qty = max(1, int(request.data.get("quantity") or 1))
+        ring_size = str(request.data.get("ring_size") or "7")[:20]
+        qty = parse_int(request.data.get("quantity"), "quantity")
 
         gem = GemstoneType.objects.filter(slug=gem_slug).first() if gem_slug else product.gemstone_type
         mat = Material.objects.filter(slug=mat_slug).first() if mat_slug else product.material
@@ -254,27 +341,34 @@ class CartAPIView(APIView):
             item.unit_price = unit_price
             item.save()
 
-        return Response(CartSerializer(cart).data, status=status.HTTP_201_CREATED)
+        return Response(self._serialize_cart(cart), status=status.HTTP_201_CREATED)
 
     def patch(self, request):
         cart = self._get_cart(request)
-        item = get_object_or_404(CartItem, id=request.data.get("item_id"), cart=cart)
-        qty = int(request.data.get("quantity", 1))
+        item = get_object_or_404(
+            CartItem,
+            id=parse_int(request.data.get("item_id"), "item_id", default=0, minimum=0, maximum=2**31 - 1),
+            cart=cart,
+        )
+        qty = parse_int(request.data.get("quantity"), "quantity", default=1, minimum=0)
         if qty <= 0:
             item.delete()
         else:
             item.quantity = qty
             item.save()
-        return Response(CartSerializer(cart).data)
+        return Response(self._serialize_cart(cart))
 
     def delete(self, request):
         cart = self._get_cart(request)
         item_id = request.query_params.get("item_id") or request.data.get("item_id")
         if item_id:
-            CartItem.objects.filter(id=item_id, cart=cart).delete()
+            CartItem.objects.filter(
+                id=parse_int(item_id, "item_id", default=0, minimum=0, maximum=2**31 - 1),
+                cart=cart,
+            ).delete()
         else:
             cart.items.all().delete()
-        return Response(CartSerializer(cart).data)
+        return Response(self._serialize_cart(cart))
 
 
 class WishlistAPIView(APIView):
@@ -283,11 +377,15 @@ class WishlistAPIView(APIView):
         items = WishlistItem.objects.filter(session_key=session_key).select_related(
             "product__category", "product__gemstone_type", "product__material"
         ).prefetch_related("product__images")
-        return Response(WishlistItemSerializer(items, many=True).data)
+        return Response(
+            WishlistItemSerializer(
+                items, many=True, context={"category_counts": get_category_counts()}
+            ).data
+        )
 
     def post(self, request):
         session_key = resolve_session_key(request)
-        product = get_object_or_404(Product, id=request.data.get("product_id"))
+        product = get_object_or_404(Product, id=parse_int(request.data.get("product_id"), "product_id", default=0, minimum=0, maximum=2**31 - 1))
         obj, created = WishlistItem.objects.get_or_create(
             session_key=session_key,
             product=product,
@@ -300,12 +398,14 @@ class WishlistAPIView(APIView):
 
     def delete(self, request):
         session_key = resolve_session_key(request)
-        product_id = request.query_params.get("product_id")
+        product_id = parse_int(request.query_params.get("product_id"), "product_id", default=0, minimum=0, maximum=2**31 - 1)
         WishlistItem.objects.filter(session_key=session_key, product_id=product_id).delete()
         return Response({"deleted": True})
 
 
 class OrderListCreateAPIView(APIView):
+    throttle_classes = [SubmitRateThrottle]
+
     def get(self, request):
         session_key = resolve_session_key(request)
         qs = Order.objects.prefetch_related("items")
@@ -317,6 +417,9 @@ class OrderListCreateAPIView(APIView):
 
     @transaction.atomic
     def post(self, request):
+        details = OrderInputSerializer(data=request.data)
+        details.is_valid(raise_exception=True)
+        info = details.validated_data
         session_key = resolve_session_key(request)
         cart = Cart.objects.filter(session_key=session_key).prefetch_related(
             "items__product", "items__selected_gemstone", "items__selected_material"
@@ -337,16 +440,24 @@ class OrderListCreateAPIView(APIView):
             ]
         elif items_payload:
             line_sources = []
+            if not isinstance(items_payload, list) or len(items_payload) > 50:
+                raise ValidationError({"items": "A list of at most 50 items is required."})
             for row in items_payload:
-                prod = get_object_or_404(Product, id=row["product_id"])
+                if not isinstance(row, dict):
+                    raise ValidationError({"items": "Invalid item."})
+                prod = get_object_or_404(
+                    Product,
+                    id=parse_int(row.get("product_id"), "product_id", default=0, minimum=0, maximum=2**31 - 1),
+                )
                 line_sources.append(
                     {
                         "product": prod,
-                        "gemstone": row.get("gemstone_name") or (prod.gemstone_type.name if prod.gemstone_type else ""),
-                        "material": row.get("material_name") or (prod.material.name if prod.material else ""),
-                        "ring_size": str(row.get("ring_size") or "7"),
-                        "quantity": max(1, int(row.get("quantity") or 1)),
-                        "unit_price": Decimal(str(row.get("unit_price") or prod.price)),
+                        "gemstone": prod.gemstone_type.name if prod.gemstone_type else "",
+                        "material": prod.material.name if prod.material else "",
+                        "ring_size": str(row.get("ring_size") or "7")[:20],
+                        "quantity": parse_int(row.get("quantity"), "quantity"),
+                        # Security: price is always the server-side catalog price.
+                        "unit_price": Decimal(prod.price),
                     }
                 )
         else:
@@ -363,14 +474,14 @@ class OrderListCreateAPIView(APIView):
             order_number=f"SBG-{uuid.uuid4().hex[:8].upper()}",
             user=request.user if request.user.is_authenticated else None,
             session_key=session_key,
-            full_name=request.data.get("full_name", ""),
-            email=request.data.get("email", ""),
-            phone=request.data.get("phone", ""),
-            shipping_address=request.data.get("shipping_address", ""),
-            city=request.data.get("city", ""),
-            postal_code=request.data.get("postal_code", ""),
-            country=request.data.get("country", "India"),
-            payment_method=request.data.get("payment_method", "card"),
+            full_name=info["full_name"],
+            email=info["email"],
+            phone=info["phone"],
+            shipping_address=info["shipping_address"],
+            city=info["city"],
+            postal_code=info["postal_code"],
+            country=info["country"],
+            payment_method=info["payment_method"],
             payment_status="paid",
             order_status="confirmed",
             subtotal=subtotal,
@@ -397,26 +508,30 @@ class OrderListCreateAPIView(APIView):
         if cart:
             cart.items.all().delete()
 
+        logger.info("Order %s created (total=%s)", order.order_number, total)
         return Response(OrderSerializer(order).data, status=status.HTTP_201_CREATED)
 
 
 class ReviewListCreateAPIView(generics.ListCreateAPIView):
     serializer_class = ReviewSerializer
     pagination_class = None
+    throttle_classes = [SubmitRateThrottle]
 
     def get_queryset(self):
         qs = Review.objects.all()
         if product_id := self.request.query_params.get("product"):
-            qs = qs.filter(product_id=product_id)
+            qs = qs.filter(product_id=parse_int(product_id, "product", default=0, minimum=0, maximum=2**31 - 1))
         return qs
 
 
 class ContactCreateAPIView(generics.CreateAPIView):
     queryset = Contact.objects.all()
     serializer_class = ContactSerializer
+    throttle_classes = [SubmitRateThrottle]
 
 
 @api_view(["POST"])
+@throttle_classes([AuthRateThrottle])
 def register_user(request):
     serializer = RegisterSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
@@ -429,11 +544,15 @@ def register_user(request):
 
 
 @api_view(["POST"])
+@throttle_classes([AuthRateThrottle])
 def login_user(request):
     username = request.data.get("username", "")
     password = request.data.get("password", "")
-    user = authenticate(request, username=username, password=password)
+    if not isinstance(username, str) or not isinstance(password, str) or not username or not password:
+        return Response({"detail": "Username and password are required."}, status=status.HTTP_400_BAD_REQUEST)
+    user = authenticate(request, username=username[:150], password=password[:128])
     if not user:
+        logger.warning("Failed login attempt for username=%r", username[:150])
         return Response({"detail": "Invalid credentials."}, status=status.HTTP_401_UNAUTHORIZED)
     token, _ = Token.objects.get_or_create(user=user)
     return Response({"token": token.key, "user": {"id": user.id, "username": user.username, "email": user.email}})

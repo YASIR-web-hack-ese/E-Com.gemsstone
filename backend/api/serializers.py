@@ -1,4 +1,5 @@
 from django.contrib.auth.models import User
+from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
 from models import (
     Cart,
@@ -17,7 +18,17 @@ from models import (
 
 
 class CategorySerializer(serializers.ModelSerializer):
-    product_count = serializers.IntegerField(source="products.count", read_only=True)
+    product_count = serializers.SerializerMethodField()
+
+    def get_product_count(self, obj: Category) -> int:
+        # Uses queryset annotation or precomputed context map (eliminates N+1 COUNT queries).
+        annotated = getattr(obj, "annotated_product_count", None)
+        if annotated is not None:
+            return annotated
+        counts = self.context.get("category_counts")
+        if counts is not None:
+            return counts.get(obj.id, 0)
+        return obj.products.count()
 
     class Meta:
         model = Category
@@ -107,7 +118,9 @@ class ProductListSerializer(serializers.ModelSerializer):
         ]
 
     def get_primary_image(self, obj: Product) -> str:
-        primary = obj.images.filter(is_primary=True).first() or obj.images.first()
+        # Work on the prefetched images in Python; .filter() would re-query per product.
+        images = list(obj.images.all())
+        primary = next((img for img in images if img.is_primary), None) or (images[0] if images else None)
         return primary.image_url if primary else obj.category.image_url
 
 
@@ -129,7 +142,7 @@ class ProductDetailSerializer(ProductListSerializer):
             .select_related("category", "gemstone_type", "material")
             .prefetch_related("images")[:4]
         )
-        return ProductListSerializer(qs, many=True).data
+        return ProductListSerializer(qs, many=True, context=self.context).data
 
 
 class ReviewSerializer(serializers.ModelSerializer):
@@ -147,6 +160,11 @@ class ReviewSerializer(serializers.ModelSerializer):
             "created_at",
         ]
         extra_kwargs = {"email": {"write_only": True, "required": False}}
+
+    def validate_rating(self, value):
+        if not 1 <= value <= 5:
+            raise serializers.ValidationError("Rating must be between 1 and 5.")
+        return value
 
 
 class CartItemSerializer(serializers.ModelSerializer):
@@ -239,11 +257,16 @@ class OrderSerializer(serializers.ModelSerializer):
 
 
 class RegisterSerializer(serializers.ModelSerializer):
-    password = serializers.CharField(write_only=True, min_length=6)
+    password = serializers.CharField(write_only=True, min_length=8, max_length=128)
+    email = serializers.EmailField(required=True)
 
     class Meta:
         model = User
         fields = ["id", "username", "email", "first_name", "last_name", "password"]
+
+    def validate(self, attrs):
+        validate_password(attrs["password"], User(username=attrs.get("username", ""), email=attrs.get("email", "")))
+        return attrs
 
     def create(self, validated_data):
         return User.objects.create_user(**validated_data)
